@@ -479,7 +479,12 @@ class WebServicesService {
             if (result.error) {
 
                 def error = "Failed to get json from web service (${url}) status ${result.statusCode} : ${result.error}"
-                log.error error
+                if (result.statusCode == 404) {
+                    // e.g. an unknown/deleted record UUID: expected, not an application error
+                    log.warn error
+                } else {
+                    log.error error
+                }
                 throw new RestClientException(error)
             }
 

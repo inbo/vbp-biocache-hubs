@@ -132,6 +132,14 @@ from the ALA biocache-service app (no local DB is required for this app).
     }
 
     def doWithApplicationContext = { ctx ->
+        // Downgrade ala-ws-plugin's "Unrecognised recordUUID" ERROR log to WARN
+        def loggerContext = org.slf4j.LoggerFactory.getILoggerFactory()
+        if (loggerContext instanceof ch.qos.logback.classic.LoggerContext) {
+            def filter = new UnrecognisedRecordLogFilter()
+            filter.setContext(loggerContext)
+            filter.start()
+            loggerContext.addTurboFilter(filter)
+        }
     }
 
     def onChange = { event ->
