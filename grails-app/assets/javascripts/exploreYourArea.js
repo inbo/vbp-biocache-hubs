@@ -124,6 +124,18 @@ function init() {
         speciesListClicked(this);
     });
 
+    // Register "show more species" and sort header clicks of both species tables
+    $.each(speciesTables, function(tab) {
+        $('#' + tab).on('click', '.loadMoreSpecies a', function(e) {
+            e.preventDefault();
+            loadSpeciesPage(tab, false);
+        }).on('click', 'thead.fixedHeader a', function(e) {
+            e.preventDefault(); // ignore the href text - used for data
+            speciesTables[tab].sortOrder = $(this).data("sort") ? $(this).data("sort") : "count";
+            loadSpeciesPage(tab, true);
+        });
+    });
+
     // register click event on "Search" button"
     $('input#locationSearch').click(
         function(e) {
@@ -141,7 +153,7 @@ function init() {
             MAP_VAR.zoom = zoomForRadius[radius];
             MAP_VAR.map.setZoom((MAP_VAR.zoom) ? MAP_VAR.zoom : 12);
             MAP_VAR.layerControl.removeLayer(marker); // prevent duplicate controls
-            loadGroups();
+            loadVisibleTab();
         }
     );
 
@@ -159,6 +171,8 @@ function init() {
     // Handle tab switching for button label
     $('a[data-toggle="tab"]').on('shown.bs.tab', function (e) {
         var targetTab = $(e.target).attr('href');
+        // lazy loading: load the opened tab if it was not loaded for the current location yet
+        loadTab(targetTab.replace(/^#/, ''));
         if (targetTab === '#' + SPECIES_LISTS_TAB_ID) {
             if (!speciesListDrUid) {
                 $("#recordsGroupText").text("all");
@@ -304,8 +318,46 @@ function init() {
 // pointer fn
 function initialize() {
     loadLeafletMap();
-    loadGroups();
-    loadSpeciesLists();
+    loadVisibleTab();
+}
+
+/*
+ * The species groups and species lists tabs are loaded lazily: only the visible tab is loaded for the
+ * current location, the other one is loaded when it is opened. Each tab remembers the location it was
+ * loaded for, so it is not loaded twice for the same location (e.g. on the location.hash update).
+ */
+var tabLoaders = {};
+// the groups tab also depends on the selected group, which can change via the URL hash (back button)
+tabLoaders[SPECIES_GROUPS_TAB_ID] = {loadedFor: null, load: function() { loadGroups(); }, key: function() { return currentAreaKey() + '|' + speciesGroup; }};
+tabLoaders[SPECIES_LISTS_TAB_ID] = {loadedFor: null, load: function() { loadSpeciesLists(); }, key: currentAreaKey};
+
+function currentAreaKey() {
+    return [$('#latitude').val(), $('#longitude').val(), $('#radius').val()].join('|');
+}
+
+function isTabVisible(tabId) {
+    // both tab panes are marked active in the page, the navigation tab tells which one is shown
+    return $('a[data-toggle="tab"][href="#' + tabId + '"]').parent().hasClass('active');
+}
+
+function loadTab(tabId) {
+    var loader = tabLoaders[tabId];
+    if (!loader || loader.loadedFor === loader.key()) {
+        return;
+    }
+    loader.loadedFor = loader.key();
+    loader.load();
+}
+
+/*
+ * (Re)load the visible tab for the current location, the other tab is loaded when it is opened.
+ */
+function loadVisibleTab() {
+    $.each(tabLoaders, function(tabId) {
+        if (isTabVisible(tabId)) {
+            loadTab(tabId);
+        }
+    });
 }
 
 /*
@@ -490,7 +542,7 @@ function loadLeafletMap() {
         updateMarkerAddress('Drag ended');
         updateMarkerPosition(newLatLng);
         geocodePosition(newLatLng);
-        loadGroups();
+        loadVisibleTab();
 
         // adjust map view for new location
         MAP_VAR.map.setView(latLng, MAP_VAR.zoom);
@@ -746,32 +798,87 @@ function addAddressToPage(response) {
     }
 }
 
-var globalOffsetMap = new Map([
-    ['rightList', 0],
-    ['rightListSL', 0]
-]);
-var globalSortOrder
-var globalJsonMap = new Map([
-    ['rightList', []],
-    ['rightListSL', []]
-]);
-var dataRequest
-var lastParameters
+// number of species fetched per request, "Show more species" fetches the next page
+var SPECIES_PAGE_SIZE = 50;
+// State of the species tables, one per tab ('rightList' = species groups, 'rightListSL' = species lists).
+// Each tab has its own request so loading one tab never aborts (or re-triggers) the other one.
+// sortOrder is one of "count", "taxa" (scientific name) or "common" (common name), see the table headers.
+// offset is the start of the next page, shown the number of species rows in the table.
+var speciesTables = {
+    rightList: {spinner: '#spinnerRow', request: null, lastParameters: null, uri: null, params: null, selection: null, sortOrder: "count", offset: 0, shown: 0},
+    rightListSL: {spinner: '#spinnerRowSL', request: null, lastParameters: null, uri: null, params: null, selection: null, sortOrder: "count", offset: 0, shown: 0}
+};
 
-function getGlobalOffset(tab){
-    return globalOffsetMap.get(tab)
+/**
+ * Map the sort order of the table headers to biocache-service parameters.
+ * The service sorts the species facet: "index" sorts on the facet value, which starts with the
+ * scientific name (or with the common name when common=true).
+ */
+function speciesSortParams(sortOrder) {
+    if (sortOrder === "common") {
+        return {sort: "index", common: true};
+    } else if (sortOrder === "taxa") {
+        return {sort: "index", common: false};
+    }
+    return {sort: "count", common: false};
 }
 
-function setGlobalOffset(tab, value){
-    globalOffsetMap.set(tab, value)
+/**
+ * Fetch one page of species for the selection (group or species list) of the given table.
+ * @param tab the table id ('rightList' or 'rightListSL')
+ * @param reset true to start again from the first page (new selection or sort order)
+ */
+function loadSpeciesPage(tab, reset) {
+    var table = speciesTables[tab];
+    if (!table.uri) {
+        return;
+    }
+    if (reset) {
+        table.offset = 0;
+        table.shown = 0;
+        $('#' + tab + ' tbody').empty();
+        $(".scrollContent").scrollTop(0);
+    }
+    $('#' + tab + ' .loadMoreSpecies').remove();
+    $(table.spinner).show();
+
+    if (table.request) {
+        table.request.abort();
+    }
+    var params = $.extend({}, table.params, speciesSortParams(table.sortOrder), {
+        pageSize: SPECIES_PAGE_SIZE,
+        start: table.offset
+    });
+    var selection = table.selection;
+    var request = $.getJSON(table.uri, params, function(data) {
+        $(table.spinner).hide();
+        if (data) processSpeciesJsonData(data, selection, tab);
+    }).always(function() {
+        if (table.request === request) {
+            table.request = null;
+        }
+    });
+    table.request = request;
 }
 
-function getJson(tab){
-    return globalJsonMap.get(tab)
-}
+/**
+ * Show the species of a new selection (group or species list) in the given table,
+ * unless exactly the same parameters are already shown.
+ */
+function selectSpecies(tab, uri, params, selection) {
+    var table = speciesTables[tab];
+    var allParameters = $.extend({selection: selection}, params);
 
-function setJson(tab, value){
-    return globalJsonMap.set(tab, value)
+    // debounce to fix location.hash trigger issue
+    if (table.lastParameters && JSON.stringify(allParameters) === JSON.stringify(table.lastParameters)) {
+        return;
+    }
+    table.lastParameters = allParameters;
+    table.uri = uri;
+    table.params = params;
+    table.selection = selection;
+
+    loadSpeciesPage(tab, true);
 }
 
 function getActiveTabId() {
@@ -784,12 +891,12 @@ function getActiveTabId() {
  */
 function groupClicked(el) {
 
-    var speciesJson = getJson('rightList')
-    var globalOffset = getGlobalOffset('rightList')
     // Change the global var speciesGroup
     speciesGroup = $(el).find('a.taxonBrowse').attr('id');
     taxon = null; // clear any species click
     taxonGuid = null;
+    // the groups overview is already shown for this group, the URL hash update must not reload it
+    tabLoaders[SPECIES_GROUPS_TAB_ID].loadedFor = tabLoaders[SPECIES_GROUPS_TAB_ID].key();
     $('#taxa-level-0 tr').removeClass("activeRow");
     $(el).addClass("activeRow");
     $('#taxa-level-1 tbody tr').addClass("activeRow");
@@ -803,53 +910,15 @@ function groupClicked(el) {
     if (MAP_VAR.map) loadRecordsLayerForSpeciesGroup(false)
     // AJAX...
     var uri = MAP_VAR.biocacheServiceUrl + "/explore/group/"+speciesGroup + "?includeRank=false";
-    var sortField = "count"
     var params = {
         lat: $('#latitude').val(),
         lon: $('#longitude').val(),
         radius: $('#radius').val(),
         fq: "spatiallyValid:true",
-        qc: MAP_VAR.queryContext,
-        sort: sortField,
-        pageSize: -1
+        qc: MAP_VAR.queryContext
     };
 
-    // clone params and speciesGroup
-    var allParameters = $.extend({speciesGroup: speciesGroup}, params)
-
-    // debounce to fix location.hash trigger issue
-    if (lastParameters && JSON.stringify(allParameters) === JSON.stringify(lastParameters)) {
-        return
-    } else {
-        lastParameters = allParameters
-        speciesJson = [] // flow continues, so clear out old data for AJAX call below
-        setJson('rightList', speciesJson)
-    }
-
-    $('#rightList tbody').empty();
-    $(".scrollContent").scrollTop(0);
-
-    $('#spinnerRow').show();
-    $("div#rightList").data("sort", sortField); // save 'sort' value to the DOM
-    var currentGroup = speciesGroup
-
-    if (dataRequest) {
-        dataRequest.abort();
-    }
-    dataRequest = $.getJSON(uri, params, function(data) {
-        $('#spinnerRow').hide();
-
-        // global store
-        speciesJson = data
-        setJson('rightList', speciesJson)
-        globalOffset = 0
-        setGlobalOffset('rightList', globalOffset)
-
-        sortSpeciesJson(speciesJson)
-
-        // process JSON data from request
-        if (data) processSpeciesJsonData(data, currentGroup, "rightList");
-    });
+    selectSpecies('rightList', uri, params, speciesGroup);
 }
 
 /**
@@ -857,8 +926,6 @@ function groupClicked(el) {
  */
 function speciesListClicked(el) {
 
-    var speciesListJson = getJson('rightListSL')
-    var globalOffset = getGlobalOffset('rightListSL')
     // Change the global var speciesGroup
     speciesListDrUid = $(el).find('a.taxonBrowse').attr('id'); // TODO narrow down to a tab
     taxon = null; // clear any species click
@@ -873,63 +940,28 @@ function speciesListClicked(el) {
     }
     // AJAX...
     var uri = MAP_VAR.biocacheServiceUrl + "/explore/specieslist/"+speciesListDrUid + "?includeRank=false";
-    var sortField = "count"
     var params = {
         lat: $('#latitude').val(),
         lon: $('#longitude').val(),
         radius: $('#radius').val(),
         fq: "spatiallyValid:true",
-        qc: MAP_VAR.queryContext,
-        sort: sortField,
-        pageSize: -1
+        qc: MAP_VAR.queryContext
     };
 
-    // clone params and speciesGroup
-    var allParameters = $.extend({speciesList: speciesListDrUid}, params)
-
-    // debounce to fix location.hash trigger issue
-    if (lastParameters && JSON.stringify(allParameters) === JSON.stringify(lastParameters)) {
-        return
-    } else {
-        lastParameters = allParameters
-        speciesListJson = [] // flow continues, so clear out old data for AJAX call below
-        setJson('rightListSL', speciesListJson)
-    }
-
-    $('#rightListSL tbody').empty();
-    $(".scrollContent").scrollTop(0);
-
-    $('#spinnerRowSL').show();
-    $("div#rightListSL").data("sort", sortField); // save 'sort' value to the DOM
-    var currentSpeciesList = speciesListDrUid
-
-    if (dataRequest) {
-        dataRequest.abort();
-    }
-    dataRequest = $.getJSON(uri, params, function(data) {
-        $('#spinnerRowSL').hide();
-
-        // global store
-        speciesListJson = data
-        setJson('rightListSL', speciesListJson)
-        globalOffset = 0
-        setGlobalOffset('rightListSL', globalOffset)
-
-        sortSpeciesJson(speciesListJson)
-
-        // process JSON data from request
-        if (data) processSpeciesJsonData(data, currentSpeciesList, "rightListSL");
-    });
+    selectSpecies('rightListSL', uri, params, speciesListDrUid);
 }
 
 /**
- * Process the JSON data from a species list AJAX request (species in area)
+ * Process one page of JSON data from a species AJAX request (species in area)
  */
 function processSpeciesJsonData(data, currentSelection, rightListElementId) {
-    var offset = getGlobalOffset(rightListElementId)
-    var pageSize = 50;
-
+    var table = speciesTables[rightListElementId];
     var contents = ""
+
+    // only add to page if the group has not changed
+    if (currentSelection !== undefined && currentSelection !== speciesGroup && currentSelection !== speciesListDrUid) {
+        return
+    }
 
     // process JSON data
     if (data.length > 0) {
@@ -938,9 +970,9 @@ function processSpeciesJsonData(data, currentSelection, rightListElementId) {
         var infoTitle = "view species page";
         var recsTitle = "view list of records";
         // iterate over list of species from search
-        for (var i = offset; i < data.length && i < offset + pageSize; i++) {
+        for (var i = 0; i < data.length; i++) {
             // create new table row
-            var count = i;
+            var count = table.shown + i;
             // add count
             var tr = '<tr><td class="speciesIndex">'+(count+1)+'.</td>';
             const sciName = data[i].name;
@@ -976,33 +1008,26 @@ function processSpeciesJsonData(data, currentSelection, rightListElementId) {
             contents += tr
         }
 
-        $('#loadMoreSpecies').remove();
+        table.shown += data.length;
+        // The service pages over facet buckets and leaves out empty ones, so a page can contain one
+        // species less than requested: always step a full page and treat that page as full.
+        table.offset += SPECIES_PAGE_SIZE;
 
-        if (offset + pageSize < data.length) {
-            // add load more link
-            var sortOrder = $("div#" + rightListElementId + "").data("sort") ? $("div#" + rightListElementId + "").data("sort") : "index";
-            contents += '<tr id="loadMoreSpecies"><td>&nbsp;</td><td colspan="2"><a ' +
-                'data-sort="'+sortOrder+'" data-offset="' + (offset + pageSize) + '">Show more species</a></td></tr>';
+        if (data.length >= SPECIES_PAGE_SIZE - 1) {
+            // a full page, so there are probably more species: add load more link
+            contents += '<tr class="loadMoreSpecies"><td>&nbsp;</td><td colspan="2"><a href="#">Show more species</a></td></tr>';
         }
-
-        // globalOffset += pageSize
-        setGlobalOffset(rightListElementId, getGlobalOffset(rightListElementId) + pageSize)
-    } else {
-        // no species were found (either via paging or clicking on taxon group
+    } else if (table.shown === 0) {
+        // no species were found for the selected taxon group or species list
         var text = '<tr><td></td><td colspan="2">[no species found]</td></tr>';
         contents += text;
-    }
-
-    // only add to page if the group has not changed
-    if (currentSelection !== undefined && currentSelection !== speciesGroup && currentSelection !== speciesListDrUid) {
-        return
     }
 
     $('#' + rightListElementId + ' tbody').append(contents);
 
     // Register clicks for the list of species links so that map changes
     $('#' + rightListElementId + ' tbody tr').unbind('click.specieslink')
-    $('#' + rightListElementId + ' tbody tr').bind('click.specieslink', function(e) {
+    $('#' + rightListElementId + ' tbody tr:not(.loadMoreSpecies)').bind('click.specieslink', function(e) {
         e.preventDefault(); // ignore the href text - used for data
         var thisTaxonA = $(this).find('a.taxonBrowse2').attr('href').split('/');
         var thisTaxon = thisTaxonA[thisTaxonA.length-1].replace(/%20/g, ' ');
@@ -1027,32 +1052,6 @@ function processSpeciesJsonData(data, currentSelection, rightListElementId) {
         }
     });
 
-    // Register onClick for "load more species" link & sort headers
-    $('#loadMoreSpecies a').unbind('click.sort')
-    $('#loadMoreSpecies a').bind('click.sort', function(e) {
-            e.preventDefault(); // ignore the href text - used for data
-
-            // process JSON data from request
-            processSpeciesJsonData(getJson(rightListElementId), currentSelection, rightListElementId);
-        }
-    );
-    $('thead.fixedHeader a').bind('click.sort', function(e) {
-            e.preventDefault(); // ignore the href text - used for data
-            globalSortOrder = $(this).data("sort") ? $(this).data("sort") : "count";
-
-            sortSpeciesJson();
-
-            $('#' + rightListElementId + ' tbody').empty();
-            $(".scrollContent").scrollTop(0);
-
-            // globalOffset = 0
-            setGlobalOffset(rightListElementId, 0)
-
-            // process JSON data from request
-            processSpeciesJsonData(getJson(rightListElementId), currentSelection, rightListElementId);
-        }
-    );
-
     // add hover effect to table cell with scientific names
     $('#' + rightListElementId + ' tbody tr').hover(
         function() {
@@ -1062,27 +1061,6 @@ function processSpeciesJsonData(data, currentSelection, rightListElementId) {
             $(this).removeClass('hoverCell');
         }
     );
-}
-
-function sortSpeciesJson(json) {
-    if (globalSortOrder === "common") {
-        json.sort(function (a,b) {
-            if (a.commonName === b.commonName) return 0
-
-            // sort missing common name to the end
-            if (a.commonName === '') return 1
-            if (b.commonName === '') return -1
-            return (a.commonName < b.commonName ? -1 : 1)
-        })
-    } else if (globalSortOrder === "taxa") {
-        json.sort(function (a,b) {
-            return (a.name === b.name) ? 0 : (a.name < b.name ? -1 : 1)
-        })
-    } else {
-        json.sort(function (a,b) {
-            return (a.count === b.count) ? 0 : (a.count < b.count ? 1 : -1)
-        })
-    }
 }
 
 /*
@@ -1120,13 +1098,13 @@ function loadSpeciesLists() {
         qc: MAP_VAR.queryContext
     }
 
+    var area = currentAreaKey();
     $.getJSON(url, params, function(data) {
-        if (data) {
-            populateSpeciesLists(data);
+        if (area !== currentAreaKey()) {
+            return; // the location changed in the meantime, a newer request is on its way
         }
+        populateSpeciesLists(data || []);
     });
-    $('#spinnerRowSL').hide(); // hide spinner on first load as there's no default species list to load
-    $('#taxa-level-0-sl tbody tr:first td:first a').click(); // select first species list by default
 }
 
 /*
@@ -1163,8 +1141,13 @@ function populateSpeciesGroups(data) {
  * Populate the species lists tab column (via callback from AJAX)
  */
 function populateSpeciesLists(data) {
+    $("#taxa-level-0-sl tbody").empty(); // clear existing values (from a previous location)
+    if (data.length === 0) {
+        $('#spinnerRowSL').hide();
+        $('#rightListSL tbody').empty();
+        speciesTables.rightListSL.lastParameters = null;
+    }
     if (data.length > 0) {
-        $("#taxa-level-0-sl tbody").empty(); // clear existing values
         $.each(data, function (i, n) {
             addSpeciesListRow(n.drUid, n.name, n.speciesCount)
         });
@@ -1174,6 +1157,10 @@ function populateSpeciesLists(data) {
         $('.tableContainer').height(tableHeight+2);
         var tbodyHeight = $('#taxa-level-0-sl tbody').height();
         $('#rightList tbody').height(tbodyHeight);
+
+        // keep the selected species list if it is available for this location too, otherwise select the first one
+        var selected = speciesListDrUid ? $('#taxa-level-0-sl tbody a.taxonBrowse[id="' + speciesListDrUid + '"]').closest('tr') : $();
+        (selected.length ? selected : $('#taxa-level-0-sl tbody tr:first')).click();
     }
 
     function addSpeciesListRow(speciesListDruid, speciesListName, count) {
