@@ -36,6 +36,19 @@
         colour: '#c04384'              # optional, a ramp from a light tint via this colour to a dark shade of it
         colours: ['#fff7bc', ...]      # optional, the colour classes from low to high counts, takes precedence
 
+    Each colour class n (0 = lowest counts) is also a CSS class biocache-hub-grid-step-<n> on the cell paths and
+    legend swatches, coloured by the CSS custom property --biocache-hub-grid-step-<n> with the colour above as
+    fallback. A (dynamic) theme can therefore override the grid colours without configuration, e.g.
+
+        :root {
+            --biocache-hub-grid-step-0: #f7e8f0;
+            --biocache-hub-grid-step-1: #e5b1cc;
+            ...
+            --biocache-hub-grid-step-5: #4d1b35;
+        }
+
+    The number of classes is the number of configured colours (6 by default).
+
     The default opacity of the occurrence layer is set by map.defaultOpacity (default 0.6).
 --%>
 <g:set var="gridLayers" value="${(grailsApplication.config.getProperty('map.gridLayers.layers', List, []) ?: []).findAll { it?.facet && it?.wfsLayer }.collect { [
@@ -867,6 +880,42 @@
 
     var GRID_LAYER_COLOURS = gridLayerColours(GRID_LAYER_COLOUR_CONFIG);
 
+    /**
+     * CSS rules colouring the cells and legend swatches of colour class n by the custom property
+     * --biocache-hub-grid-step-<n>, falling back to the configured colour, so a theme can restyle the grid without reloading the data.
+     */
+    function gridLayerStepStyles(colours) {
+        return colours.map(function(colour, index) {
+            var value = 'var(--biocache-hub-grid-step-' + index + ', ' + colour + ')';
+            return 'path.biocache-hub-grid-step-' + index + ' { fill: ' + value + '; }\n' +
+                'i.legendColour.biocache-hub-grid-step-' + index + ' { background-color: ' + value + '; }';
+        }).join('\n');
+    }
+
+    if (typeof document !== 'undefined' && !document.getElementById('gridLayerStepStyles')) {
+        var gridLayerStepStyleElement = document.createElement('style');
+        gridLayerStepStyleElement.id = 'gridLayerStepStyles';
+        gridLayerStepStyleElement.textContent = gridLayerStepStyles(GRID_LAYER_COLOURS);
+        document.head.appendChild(gridLayerStepStyleElement);
+    }
+
+    /**
+     * Put the cell in CSS class biocache-hub-grid-step-<colourIndex>: on its current SVG path, and in its options so
+     * the class is kept when the path is recreated. On a canvas renderer only the fillColor of the cell style applies.
+     */
+    function setGridCellStepClass(cellLayer, colourIndex) {
+        var stepClass = 'biocache-hub-grid-step-' + colourIndex;
+        var withoutStep = function(className) {
+            return (className || '').replace(/(^|\s)biocache-hub-grid-step-\d+(?=\s|$)/g, '').trim();
+        };
+        cellLayer.options = cellLayer.options || {};
+        cellLayer.options.className = (withoutStep(cellLayer.options.className) + ' ' + stepClass).trim();
+        var element = cellLayer.getElement && cellLayer.getElement();
+        if (element) {
+            element.setAttribute('class', (withoutStep(element.getAttribute('class')) + ' ' + stepClass).trim());
+        }
+    }
+
     function setGridLayerLegend(message, layerLabel, minCount, maxCount, scale) {
         var $legend = $('.legendTable').empty();
         if (message) {
@@ -880,7 +929,7 @@
             var range = gridClass.from === gridClass.to ? gridClass.from.toLocaleString() :
                 gridClass.from.toLocaleString() + ' - ' + gridClass.to.toLocaleString();
             $legend.append($('<tr>').append($('<td>')
-                .append($('<i>').addClass('legendColour').css('background-color', gridClass.colour))
+                .append($('<i>').addClass('legendColour biocache-hub-grid-step-' + gridClass.index))
                 .append($('<span>').addClass('legendItemName').text(range))));
         });
     }
@@ -891,7 +940,8 @@
      */
     function gridLayerClassBreaks(minCount, maxCount, scale) {
         if (maxCount === minCount) {
-            return [{colour: GRID_LAYER_COLOURS[GRID_LAYER_COLOURS.length - 1], from: minCount, to: maxCount}];
+            var lastIndex = GRID_LAYER_COLOURS.length - 1;
+            return [{index: lastIndex, colour: GRID_LAYER_COLOURS[lastIndex], from: minCount, to: maxCount}];
         }
         var lowerBounds = GRID_LAYER_COLOURS.map(function(colour, index) {
             var fraction = index / GRID_LAYER_COLOURS.length;
@@ -906,7 +956,7 @@
         });
         return GRID_LAYER_COLOURS.map(function(colour, index) {
             var to = index + 1 < lowerBounds.length ? lowerBounds[index + 1] - 1 : maxCount;
-            return {colour: colour, from: lowerBounds[index], to: Math.min(to, maxCount)};
+            return {index: index, colour: colour, from: lowerBounds[index], to: Math.min(to, maxCount)};
         }).filter(function(gridClass) {
             return gridClass.from <= gridClass.to;
         });
@@ -1067,11 +1117,14 @@
 
                 layer.addData({type: 'FeatureCollection', features: visibleFeatures});
                 var opacity = parseFloat($('#opacityslider-val').text());
+                var colourIndexOf = function(feature) {
+                    return gridLayerColourIndex(counts[cellCode(feature)], minCount, maxCount, gridLayer.scale);
+                };
                 layer.setStyle(function(feature) {
-                    var colourIndex = gridLayerColourIndex(counts[cellCode(feature)], minCount, maxCount, gridLayer.scale);
-                    return {color: '#555', weight: 0.6, fillColor: GRID_LAYER_COLOURS[colourIndex], fillOpacity: opacity};
+                    return {color: '#555', weight: 0.6, fillColor: GRID_LAYER_COLOURS[colourIndexOf(feature)], fillOpacity: opacity};
                 });
                 layer.eachLayer(function(cellLayer) {
+                    setGridCellStepClass(cellLayer, colourIndexOf(cellLayer.feature));
                     var code = cellCode(cellLayer.feature);
                     var recordsLink = $('<a>').attr('href', buildGridCellFilterUrl(gridLayer, code))
                         .text(counts[code].toLocaleString() + ' ' + GRID_LAYER_MESSAGES.records);

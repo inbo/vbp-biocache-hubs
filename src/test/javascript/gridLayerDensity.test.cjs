@@ -34,6 +34,7 @@ function gridResponse(counts, {gridLayer = DEFAULT_GRID_LAYER, zoom = 10, colour
     const legends = [];
     const legendLabels = [];
     const popups = [];
+    const cellClasses = [];
     const cellProperty = gridLayer.cellProperty || 'TAG';
     const features = counts.map((count, index) => ({properties: {[cellProperty]: 'cell-' + index}}));
     const jquery = selector => {
@@ -90,7 +91,15 @@ function gridResponse(counts, {gridLayer = DEFAULT_GRID_LAYER, zoom = 10, colour
         addData() {},
         setStyle(style) { styles = features.map(style); },
         eachLayer(callback) {
-            features.forEach(feature => callback({feature, bindPopup(popup) { popups.push(feature); }}));
+            features.forEach((feature, index) => {
+                const element = {
+                    className: 'leaflet-interactive biocache-hub-grid-step-9',
+                    getAttribute() { return this.className; },
+                    setAttribute(name, value) { this.className = value; }
+                };
+                cellClasses[index] = element;
+                callback({feature, options: {}, getElement: () => element, bindPopup(popup) { popups.push(feature); }});
+            });
         }
     };
     const load = () => context.loadGridLayerDensity(layer, gridLayer);
@@ -101,6 +110,7 @@ function gridResponse(counts, {gridLayer = DEFAULT_GRID_LAYER, zoom = 10, colour
         legends,
         legendLabels,
         popups,
+        cellClasses,
         load,
         get cleared() { return cleared; },
         async geometry(data = {type: 'FeatureCollection', features}, index = 0) {
@@ -418,7 +428,7 @@ test('log scale legend breaks follow powers of ten for a 1 - 1,000,000 range', (
 
 test('equal minimum and maximum produce a single legend class', () => {
     const {context} = gridResponse([]);
-    assert.deepEqual(JSON.parse(JSON.stringify(context.gridLayerClassBreaks(5, 5, 'log'))), [{colour: '#8c2d04', from: 5, to: 5}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.gridLayerClassBreaks(5, 5, 'log'))), [{index: 5, colour: '#8c2d04', from: 5, to: 5}]);
 });
 
 test('a new load aborts the pending request and ignores its response', async () => {
@@ -557,4 +567,31 @@ test('map templates do not disable Leaflet 3D positioning, which misplaces popup
         const text = fs.readFileSync(path.join(root, template), 'utf8');
         assert.doesNotMatch(text, /L\.Browser\.any3d\s*=\s*false/, template);
     }
+});
+
+test('cells get the CSS class of their colour class, replacing a previous one', async () => {
+    const response = gridResponse([1, 10, 100, 1000]);
+    await response.complete('0.6');
+    assert.deepEqual(response.cellClasses.map(element => element.className), [
+        'leaflet-interactive biocache-hub-grid-step-0', 'leaflet-interactive biocache-hub-grid-step-2',
+        'leaflet-interactive biocache-hub-grid-step-4', 'leaflet-interactive biocache-hub-grid-step-5'
+    ]);
+});
+
+test('legend classes carry the index of their colour class', () => {
+    const {context} = gridResponse([]);
+    for (const [min, max] of [[1, 1000], [5, 5]]) {
+        context.gridLayerClassBreaks(min, max, 'log').forEach(gridClass => {
+            assert.equal(context.GRID_LAYER_COLOURS[gridClass.index], gridClass.colour);
+        });
+    }
+});
+
+test('step styles colour cells and legend swatches by CSS variables with the configured colours as fallback', () => {
+    const {context} = gridResponse([], {colourConfig: {colour: '', colours: ['#eeeeee', '#333333']}});
+    assert.equal(context.gridLayerStepStyles(context.GRID_LAYER_COLOURS),
+        'path.biocache-hub-grid-step-0 { fill: var(--biocache-hub-grid-step-0, #eeeeee); }\n' +
+        'i.legendColour.biocache-hub-grid-step-0 { background-color: var(--biocache-hub-grid-step-0, #eeeeee); }\n' +
+        'path.biocache-hub-grid-step-1 { fill: var(--biocache-hub-grid-step-1, #333333); }\n' +
+        'i.legendColour.biocache-hub-grid-step-1 { background-color: var(--biocache-hub-grid-step-1, #333333); }');
 });
