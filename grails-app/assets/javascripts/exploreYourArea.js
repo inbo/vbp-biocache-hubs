@@ -499,6 +499,7 @@ function loadLeafletMap() {
     // Add marker
     marker = L.marker(latLng, {
         title: 'Marker Location',
+        icon: locationMarkerIcon(),
         draggable: true
     }).addTo(MAP_VAR.map);
 
@@ -674,7 +675,7 @@ function loadRecordsLayer(retry, fqParam) {
     MAP_VAR.removeFqs = "&fq=" + fqParam + "&fq=taxon_name:" + (taxon ? ("\"" + taxon + "\""): "*");
 
     var alaMapUrl = MAP_VAR.biocacheServiceUrl + "/ogc/wms/reflect?" + alaParams;
-    var pointColour = MAP_VAR.pointColour;
+    var pointColour = themedHexColour('--biocache-hub-point-colour', MAP_VAR.pointColour);
     var wmsParams = {
         layers: 'ALA:occurrences',
         format: 'image/png',
@@ -699,6 +700,48 @@ function loadRecordsLayer(retry, fqParam) {
         // populate points array, so we can tell if data is loaded - legacy from geoJson version
         points.push(te.url);
     });
+}
+
+/**
+ * The pin of the current location: an SVG in the shape and size of the default Leaflet marker, filled with
+ * var(--biocache-hub-marker-colour) so a colour theme can restyle it, the default marker blue otherwise.
+ */
+function locationMarkerIcon() {
+    return L.divIcon({
+        className: 'biocache-hub-location-marker',
+        html: '<svg xmlns="http://www.w3.org/2000/svg" width="25" height="41" viewBox="0 0 25 41" aria-hidden="true">' +
+            '<path d="M12.5 1C6.15 1 1 6.15 1 12.5c0 8.6 11.5 27 11.5 27S24 21.1 24 12.5C24 6.15 18.85 1 12.5 1z" ' +
+            'style="fill: var(--biocache-hub-marker-colour, #2a81cb); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.5px;"/>' +
+            '<circle cx="12.5" cy="12.5" r="4.5" fill="#fff"/></svg>',
+        iconSize: [25, 41],
+        iconAnchor: [12.5, 40],
+        popupAnchor: [0, -34],
+        tooltipAnchor: [12, -28]
+    });
+}
+
+/**
+ * The colour of CSS custom property `property` as 6 hex digits without '#' (as the WMS ENV parameter wants it),
+ * or `fallback` when the property is not set. A (dynamic) colour theme sets the property on :root.
+ */
+function themedHexColour(property, fallback) {
+    if (typeof document === 'undefined' || !document.body ||
+        !getComputedStyle(document.documentElement).getPropertyValue(property).trim()) {
+        return fallback;
+    }
+    // resolve any CSS colour syntax to rgb() through a probe element
+    var probe = document.createElement('span');
+    probe.style.display = 'none';
+    probe.style.color = 'var(' + property + ')';
+    document.body.appendChild(probe);
+    var rgb = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g);
+    document.body.removeChild(probe);
+    if (!rgb || rgb.length < 3) {
+        return fallback;
+    }
+    return rgb.slice(0, 3).map(function (channel) {
+        return ('0' + Math.round(Number(channel)).toString(16)).slice(-2);
+    }).join('');
 }
 
 /**

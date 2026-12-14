@@ -702,7 +702,7 @@
         }
 
         // opacity is applied by the tile layer only, as for coloured facets (in ENV as well it would be applied twice)
-        var envProperty = "color:${grailsApplication.config.getProperty('map.pointColour')};name:circle;size:"+pointSize+";opacity:1"
+        var envProperty = "color:" + MAP_POINT_COLOUR + ";name:circle;size:"+pointSize+";opacity:1"
 
         if(colourByFacet){
             if(colourByFacet == "gridVariable"){
@@ -740,7 +740,7 @@
         } else if(redraw){
              if(!colourByFacet){
                 $('.legendTable').html('');
-                addDefaultLegendItem("${grailsApplication.config.getProperty('map.pointColour')}");
+                addDefaultLegendItem(MAP_POINT_COLOUR);
              } else if (colourByFacet == 'grid') {
                  $('.legendTable').html('');
                  addGridLegendItem();
@@ -879,6 +879,33 @@
     }
 
     var GRID_LAYER_COLOURS = gridLayerColours(GRID_LAYER_COLOUR_CONFIG);
+
+    /**
+     * The colour of CSS custom property `property` as 6 hex digits without '#' (as the WMS ENV parameter wants it),
+     * or `fallback` when the property is not set. A (dynamic) colour theme sets the property on :root.
+     */
+    function themedHexColour(property, fallback) {
+        if (typeof document === 'undefined' || !document.body ||
+            !getComputedStyle(document.documentElement).getPropertyValue(property).trim()) {
+            return fallback;
+        }
+        // resolve any CSS colour syntax to rgb() through a probe element
+        var probe = document.createElement('span');
+        probe.style.display = 'none';
+        probe.style.color = 'var(' + property + ')';
+        document.body.appendChild(probe);
+        var rgb = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g);
+        document.body.removeChild(probe);
+        if (!rgb || rgb.length < 3) {
+            return fallback;
+        }
+        return rgb.slice(0, 3).map(function (channel) {
+            return ('0' + Math.round(Number(channel)).toString(16)).slice(-2);
+        }).join('');
+    }
+
+    /** The colour of the points: var(--biocache-hub-point-colour) when a theme sets it, map.pointColour otherwise */
+    var MAP_POINT_COLOUR = themedHexColour('--biocache-hub-point-colour', "${grailsApplication.config.getProperty('map.pointColour')}");
 
     /**
      * CSS rules colouring the cells and legend swatches of colour class n by the custom property
