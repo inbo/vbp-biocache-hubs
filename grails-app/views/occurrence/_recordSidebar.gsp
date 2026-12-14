@@ -72,6 +72,8 @@
         </g:set>
         <g:set var="defaultMapVectorTileUrl" value="${grailsApplication.config.getProperty('map.minimal.vectorTileUrl', String) ?: grailsApplication.config.getProperty('map.minimal.styleUrl', String) ?: ''}"/>
         <g:set var="defaultMapUrl" value="${grailsApplication.config.getProperty('map.minimal.url', String) ?: ''}"/>
+        <%-- map.minimal.darkUrl: optional raster tiles for a page in dark mode (data-bs-theme="dark" on the html element) --%>
+        <g:set var="darkMapUrl" value="${grailsApplication.config.getProperty('map.minimal.darkUrl', String) ?: ''}"/>
         <%
             if (defaultMapVectorTileUrl && !defaultMapVectorTileUrl.contains('key=')) {
                 def apiKey = grailsApplication.config.getProperty('map.minimal.apiKey', String)
@@ -112,7 +114,7 @@
                         }
                     }
                     if (!defaultBaseLayer) {
-                        defaultBaseLayer = leaflet.tileLayer("${defaultMapUrl}", {
+                        defaultBaseLayer = leaflet.tileLayer(document.documentElement.getAttribute('data-bs-theme') === 'dark' && "${darkMapUrl}" || "${defaultMapUrl}", {
                         attribution: "${raw(grailsApplication.config.getProperty('map.minimal.attr'))}",
                         subdomains: "${grailsApplication.config.getProperty('map.minimal.subdomains')}"
                     });
@@ -153,7 +155,7 @@
                         if (wasActive) {
                             map.removeLayer(defaultBaseLayer);
                         }
-                        var fallbackLayer = leaflet.tileLayer("${defaultMapUrl}", {
+                        var fallbackLayer = leaflet.tileLayer(document.documentElement.getAttribute('data-bs-theme') === 'dark' && "${darkMapUrl}" || "${defaultMapUrl}", {
                             attribution: "${raw(grailsApplication.config.getProperty('map.minimal.attr'))}",
                             subdomains: "${grailsApplication.config.getProperty('map.minimal.subdomains')}"
                         });

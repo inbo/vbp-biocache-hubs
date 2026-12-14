@@ -37,6 +37,8 @@
 
     <g:set var="defaultMapVectorTileUrl" value="${grailsApplication.config.getProperty('map.minimal.vectorTileUrl', String) ?: grailsApplication.config.getProperty('map.minimal.styleUrl', String) ?: ''}"/>
     <g:set var="defaultMapUrl" value="${grailsApplication.config.getProperty('map.minimal.url', String) ?: ''}"/>
+    <%-- map.minimal.darkUrl: optional raster tiles for a page in dark mode (data-bs-theme="dark" on the html element) --%>
+    <g:set var="darkMapUrl" value="${grailsApplication.config.getProperty('map.minimal.darkUrl', String) ?: ''}"/>
     <%
         if (defaultMapVectorTileUrl && !defaultMapVectorTileUrl.contains('key=')) {
             def apiKey = grailsApplication.config.getProperty('map.minimal.apiKey', String)
@@ -66,7 +68,7 @@
             queryContext: "${queryContext}",
             googleApiKey: "${grailsApplication.config.getProperty('google.apikey', String, '')}",
             mapMinimalVectorTileUrl: "${defaultMapVectorTileUrl}",
-            mapMinimalUrl: "${defaultMapUrl}",
+            mapMinimalUrl: document.documentElement.getAttribute('data-bs-theme') === 'dark' && "${darkMapUrl}" || "${defaultMapUrl}",
             mapMinimalAttribution: "${raw(grailsApplication.config.getProperty('map.minimal.attr'))}",
             mapMinimalSubdomains: "${grailsApplication.config.getProperty('map.minimal.subdomains')}",
             locale: "${org.springframework.web.servlet.support.RequestContextUtils.getLocale(request)}",

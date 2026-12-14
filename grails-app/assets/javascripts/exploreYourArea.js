@@ -520,7 +520,9 @@ function loadLeafletMap() {
         opacity: 0.2,
         fillColor: '#888', // '#2C48A6'
         fillOpacity: 0.2,
-        zIndex: -10
+        zIndex: -10,
+        // a theme can restyle it (e.g. a light outline on a dark map)
+        className: 'biocache-hub-location-radius'
     }
 
     circle = L.circle(latLng, radius, circleProps).addTo(MAP_VAR.map);
